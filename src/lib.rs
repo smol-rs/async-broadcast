@@ -395,10 +395,11 @@ impl<T> Sender<T> {
         self.inner.lock().unwrap().overflow = overflow;
     }
 
-    /// If sender will wait for active receivers.
+    /// Returns whether senders wait for an active receiver.
     ///
-    /// If set to `false`, [`Send`] will resolve immediately with a [`SendError`]. Defaults to
-    /// `true`.
+    /// When only inactive receivers remain, [`Sender::broadcast`] waits for a receiver to
+    /// become active by default. If set to `false`, it returns [`SendError`] in that case.
+    /// This setting has no effect while any receiver is active.
     ///
     /// # Examples
     ///
@@ -412,10 +413,11 @@ impl<T> Sender<T> {
         self.inner.lock().unwrap().await_active
     }
 
-    /// Specify if sender will wait for active receivers.
+    /// Sets whether senders wait for an active receiver.
     ///
-    /// If set to `false`, [`Send`] will resolve immediately with a [`SendError`]. Defaults to
-    /// `true`.
+    /// When only inactive receivers remain, [`Sender::broadcast`] waits for a receiver to
+    /// become active by default. If set to `false`, it returns [`SendError`] in that case.
+    /// This setting has no effect while any receiver is active.
     ///
     /// # Examples
     ///
@@ -426,7 +428,7 @@ impl<T> Sender<T> {
     /// let (mut s, mut r) = broadcast::<i32>(2);
     /// s.broadcast(1).await.unwrap();
     ///
-    /// let _ = r.deactivate();
+    /// let _inactive = r.deactivate();
     /// s.set_await_active(false);
     /// assert!(s.broadcast(2).await.is_err());
     /// # });
@@ -642,18 +644,16 @@ impl<T> Sender<T> {
 impl<T: Clone> Sender<T> {
     /// Broadcasts a message on the channel.
     ///
-    /// If the channel is full, this method waits until there is space for a message unless:
+    /// If only inactive receivers remain, this method waits for a receiver to become
+    /// active. Calling [`Sender::set_await_active`] with `false` makes it return [`SendError`]
+    /// instead in this case. A closed channel always returns [`SendError`].
     ///
-    /// 1. overflow mode (set through [`Sender::set_overflow`]) is enabled, in which case it removes
-    ///    the oldest message from the channel to make room for the new message. The removed message
-    ///    is returned to the caller.
-    /// 2. this behavior is disabled using [`Sender::set_await_active`], in which case, it returns
-    ///    [`SendError`] immediately.
-    ///
-    /// If the channel is closed, this method returns an error.
+    /// With an active receiver, a full channel makes this method wait for space regardless
+    /// of [`Sender::await_active`]. If [`overflow mode`](Sender::set_overflow) is enabled,
+    /// it removes and returns the oldest message to make room for the new one.
     ///
     /// The future returned by this function is pinned to the heap. If the future being `Unpin` is
-    /// not important to you, or if you just `.await` this future, use the [`broadcast_direct`] method
+    /// not important to you, or if you just `.await` this future, use the [`Self::broadcast_direct`] method
     /// instead.
     ///
     /// # Examples
@@ -912,10 +912,11 @@ impl<T> Receiver<T> {
         self.inner.lock().unwrap().overflow = overflow;
     }
 
-    /// If sender will wait for active receivers.
+    /// Returns whether senders wait for an active receiver.
     ///
-    /// If set to `false`, [`Send`] will resolve immediately with a [`SendError`]. Defaults to
-    /// `true`.
+    /// When only inactive receivers remain, [`Sender::broadcast`] waits for a receiver to
+    /// become active by default. If set to `false`, it returns [`SendError`] in that case.
+    /// This setting has no effect while any receiver is active.
     ///
     /// # Examples
     ///
@@ -929,10 +930,11 @@ impl<T> Receiver<T> {
         self.inner.lock().unwrap().await_active
     }
 
-    /// Specify if sender will wait for active receivers.
+    /// Sets whether senders wait for an active receiver.
     ///
-    /// If set to `false`, [`Send`] will resolve immediately with a [`SendError`]. Defaults to
-    /// `true`.
+    /// When only inactive receivers remain, [`Sender::broadcast`] waits for a receiver to
+    /// become active by default. If set to `false`, it returns [`SendError`] in that case.
+    /// This setting has no effect while any receiver is active.
     ///
     /// # Examples
     ///
@@ -944,7 +946,7 @@ impl<T> Receiver<T> {
     /// s.broadcast(1).await.unwrap();
     ///
     /// r.set_await_active(false);
-    /// let _ = r.deactivate();
+    /// let _inactive = r.deactivate();
     /// assert!(s.broadcast(2).await.is_err());
     /// # });
     /// ```
@@ -1124,9 +1126,9 @@ impl<T> Receiver<T> {
     /// receiver can be upgraded into a [`Receiver`] using [`InactiveReceiver::activate`] or
     /// [`InactiveReceiver::activate_cloned`].
     ///
-    /// [`Sender::try_broadcast`] will return [`TrySendError::Inactive`] if only inactive
-    /// receivers exists for the associated channel and [`Sender::broadcast`] will wait until an
-    /// active receiver is available.
+    /// While only inactive receivers remain, [`Sender::try_broadcast`] returns
+    /// [`TrySendError::Inactive`]. See [`InactiveReceiver`] for how this affects
+    /// [`Sender::broadcast`].
     ///
     /// # Examples
     ///
@@ -1166,7 +1168,7 @@ impl<T: Clone> Receiver<T> {
     /// message.
     ///
     /// The future returned by this function is pinned to the heap. If the future being `Unpin` is
-    /// not important to you, or if you just `.await` this future, use the [`recv_direct`] method
+    /// not important to you, or if you just `.await` this future, use the [`Self::recv_direct`] method
     /// instead.
     ///
     /// # Examples
@@ -1195,7 +1197,7 @@ impl<T: Clone> Receiver<T> {
     ///
     /// The future returned by this method is not `Unpin` and must be pinned before use. This is
     /// the desired behavior if you just `.await` on the future. For other uses cases, use the
-    /// [`recv`] method instead.
+    /// [`Self::recv`] method instead.
     ///
     /// # Examples
     ///
@@ -1847,10 +1849,27 @@ impl<T: Clone> EventListenerFuture for RecvInner<'_, T> {
     }
 }
 
-/// An inactive  receiver.
+/// A receiver that keeps the channel open without receiving messages.
 ///
-/// An inactive receiver is a receiver that is unable to receive messages. It's only useful for
-/// keeping a channel open even when no associated active receivers exist.
+/// If all receivers are inactive, [`Sender::broadcast`] can wait indefinitely.
+/// Make sure another task can [`activate`](Self::activate) a receiver before
+/// awaiting a broadcast, or set [`Sender::set_await_active`] to `false` to get
+/// a [`SendError`] instead.
+///
+/// ```
+/// # futures_lite::future::block_on(async {
+/// use async_broadcast::{broadcast, SendError};
+///
+/// let (mut sender, receiver) = broadcast(1);
+/// let inactive = receiver.deactivate();
+/// sender.set_await_active(false);
+/// assert_eq!(sender.broadcast(1).await, Err(SendError(1)));
+///
+/// let mut receiver = inactive.activate();
+/// assert_eq!(sender.broadcast(2).await, Ok(None));
+/// assert_eq!(receiver.recv().await, Ok(2));
+/// # });
+/// ```
 #[derive(Debug)]
 pub struct InactiveReceiver<T> {
     inner: Arc<Mutex<Inner<T>>>,
@@ -1945,10 +1964,11 @@ impl<T> InactiveReceiver<T> {
         self.inner.lock().unwrap().overflow = overflow;
     }
 
-    /// If sender will wait for active receivers.
+    /// Returns whether senders wait for an active receiver.
     ///
-    /// If set to `false`, [`Send`] will resolve immediately with a [`SendError`]. Defaults to
-    /// `true`.
+    /// When only inactive receivers remain, [`Sender::broadcast`] waits for a receiver to
+    /// become active by default. If set to `false`, it returns [`SendError`] in that case.
+    /// This setting has no effect while any receiver is active.
     ///
     /// # Examples
     ///
@@ -1963,10 +1983,11 @@ impl<T> InactiveReceiver<T> {
         self.inner.lock().unwrap().await_active
     }
 
-    /// Specify if sender will wait for active receivers.
+    /// Sets whether senders wait for an active receiver.
     ///
-    /// If set to `false`, [`Send`] will resolve immediately with a [`SendError`]. Defaults to
-    /// `true`.
+    /// When only inactive receivers remain, [`Sender::broadcast`] waits for a receiver to
+    /// become active by default. If set to `false`, it returns [`SendError`] in that case.
+    /// This setting has no effect while any receiver is active.
     ///
     /// # Examples
     ///
